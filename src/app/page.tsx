@@ -10,6 +10,7 @@ import { calculateRevenueShare } from "@/lib/calculations/revenue-share";
 import { calculateAnnualTax, formatPhp } from "@/lib/calculations/taxes";
 import { add, formatMoney } from "@/lib/utils/money";
 import { getYear, inYearQuarter } from "@/lib/utils/dates";
+import { transactionHref } from "@/lib/utils/transaction-links";
 
 export default function DashboardPage() {
   const { ready, settings, incomes, expenses, conversions } = useDb();
@@ -167,11 +168,14 @@ export default function DashboardPage() {
             {needsReview.slice(0, 5).map((i) => (
               <li
                 key={i.id}
-                className="flex items-center justify-between text-[13px] py-1 border-b border-outline-variant/20 last:border-0"
+                className="flex items-center justify-between text-[13px] py-1 border-b border-outline-variant/20 last:border-0 gap-2"
               >
-                <span>
+                <Link
+                  href={transactionHref(i.id)}
+                  className="text-primary hover:underline min-w-0 truncate"
+                >
                   #{i.orderNumber} · {i.clientName}
-                </span>
+                </Link>
                 <Badge tone="warn">Missing PHP valuation</Badge>
               </li>
             ))}

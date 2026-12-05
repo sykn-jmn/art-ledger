@@ -42,23 +42,35 @@ async function usedOrderNumbers(excludeId?: string): Promise<Set<string>> {
   );
 }
 
+/** Incomes that already use this formatted order number (duplicates allowed). */
+export async function findIncomesByOrderNumber(
+  orderNumber: string,
+  excludeId?: string,
+): Promise<IncomeTransaction[]> {
+  const db = getDb();
+  const all = await db.incomes
+    .where("orderNumber")
+    .equals(orderNumber)
+    .toArray();
+  return excludeId ? all.filter((i) => i.id !== excludeId) : all;
+}
+
 export async function createIncome(
   values: IncomeFormValues,
 ): Promise<IncomeTransaction> {
   const db = getDb();
   const settings = await ensureSettings();
   const ts = nowISO();
-  const used = await usedOrderNumbers();
 
   let orderNumber: string;
   if (values.orderNumberOverride && values.orderNumberOverride.trim()) {
+    // Explicit override may intentionally match an existing order number.
     orderNumber = formatOrderNumber(
       parseOrderNumber(values.orderNumberOverride),
     );
-    if (used.has(orderNumber)) {
-      throw new Error(`Order number ${orderNumber} already exists`);
-    }
   } else {
+    // Default allocation still skips numbers already in use.
+    const used = await usedOrderNumbers();
     let next = settings.nextOrderNumber;
     orderNumber = formatOrderNumber(next);
     while (used.has(orderNumber)) {
@@ -141,21 +153,13 @@ export async function updateIncome(
   const settings = await ensureSettings();
   const ts = nowISO();
 
-  // Order number does not change on edit unless explicit override differs and is unique
+  // Order number does not change on edit unless an explicit override is provided.
+  // Duplicates are allowed; the form warns before save.
   let orderNumber = existing.orderNumber;
-  if (
-    values.orderNumberOverride &&
-    values.orderNumberOverride.trim() &&
-    formatOrderNumber(parseOrderNumber(values.orderNumberOverride)) !==
-      existing.orderNumber
-  ) {
-    const used = await usedOrderNumbers(id);
+  if (values.orderNumberOverride && values.orderNumberOverride.trim()) {
     orderNumber = formatOrderNumber(
       parseOrderNumber(values.orderNumberOverride),
     );
-    if (used.has(orderNumber)) {
-      throw new Error(`Order number ${orderNumber} already exists`);
-    }
   }
 
   // Preserve historical fees if no overrides provided and payment method unchanged;
@@ -223,7 +227,6 @@ export async function deleteIncome(id: string): Promise<void> {
     await db.incomes.delete(id);
     await db.fees.where("transactionId").equals(id).delete();
   });
-  // Order numbers are never reused
 }
 
 /**

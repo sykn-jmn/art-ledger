@@ -1,5 +1,6 @@
 "use client";
 
+import Link from "next/link";
 import { useEffect, useMemo, useState } from "react";
 import { useForm } from "react-hook-form";
 import { zodResolver } from "@hookform/resolvers/zod";
@@ -10,7 +11,8 @@ import {
 import { Button, Field, Input, Select, Textarea } from "@/components/ui/primitives";
 import { calculateIncomeFees } from "@/lib/calculations/fees";
 import { formatMoney, money } from "@/lib/utils/money";
-import { formatOrderNumber } from "@/lib/utils/order-number";
+import { formatOrderNumber, parseOrderNumber } from "@/lib/utils/order-number";
+import { transactionHref } from "@/lib/utils/transaction-links";
 import { todayISO } from "@/lib/utils/dates";
 import {
   CURRENCIES,
@@ -35,10 +37,11 @@ export function IncomeForm({
   onCancel,
   submitLabel = "Save",
 }: Props) {
-  const { settings } = useDb();
+  const { settings, incomes } = useDb();
   const [saving, setSaving] = useState(false);
   const [showFees, setShowFees] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [duplicateAcknowledged, setDuplicateAcknowledged] = useState(false);
 
   const form = useForm<IncomeFormValues>({
     resolver: zodResolver(incomeFormSchema),
@@ -60,16 +63,44 @@ export function IncomeForm({
   const watch = form.watch();
 
   const previewOrder = useMemo(() => {
-    if (initial?.orderNumber) return initial.orderNumber;
     if (watch.orderNumberOverride?.trim()) {
       try {
-        return formatOrderNumber(Number.parseInt(watch.orderNumberOverride, 10));
+        return formatOrderNumber(parseOrderNumber(watch.orderNumberOverride));
       } catch {
-        return watch.orderNumberOverride;
+        return watch.orderNumberOverride.trim();
       }
     }
+    if (initial?.orderNumber) return initial.orderNumber;
     return formatOrderNumber(settings?.nextOrderNumber ?? 1);
   }, [initial, settings?.nextOrderNumber, watch.orderNumberOverride]);
+
+  const duplicateIncomes = useMemo(() => {
+    // Only warn when the user is explicitly choosing a number (override or edit).
+    const raw = watch.orderNumberOverride?.trim();
+    if (!raw && !initial) return [];
+    let formatted: string;
+    try {
+      formatted = formatOrderNumber(
+        parseOrderNumber(raw || initial?.orderNumber || ""),
+      );
+    } catch {
+      return [];
+    }
+    return incomes.filter(
+      (i) => i.orderNumber === formatted && i.id !== initial?.id,
+    );
+  }, [incomes, initial, watch.orderNumberOverride]);
+
+  useEffect(() => {
+    setDuplicateAcknowledged(false);
+  }, [previewOrder]);
+
+  const hasDuplicate = duplicateIncomes.length > 0;
+  const primaryDuplicate = duplicateIncomes[0];
+  // Require an extra confirm only when assigning a number that another row already uses
+  // (new create, or edit that changes to a conflicting number).
+  const needsDuplicateConfirm =
+    hasDuplicate && (!initial || initial.orderNumber !== previewOrder);
 
   const feePreview = useMemo(() => {
     if (!watch.grossAmount || Number.isNaN(Number(watch.grossAmount))) {
@@ -94,19 +125,12 @@ export function IncomeForm({
     }
   }, [watch, settings?.feeRules]);
 
-  useEffect(() => {
-    const onKey = (e: KeyboardEvent) => {
-      if ((e.metaKey || e.ctrlKey) && e.key === "Enter") {
-        e.preventDefault();
-        form.handleSubmit(handleSave)();
-      }
-    };
-    window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [form]);
-
   const handleSave = async (values: IncomeFormValues) => {
+    if (needsDuplicateConfirm && !duplicateAcknowledged) {
+      setDuplicateAcknowledged(true);
+      setError(null);
+      return;
+    }
     setSaving(true);
     setError(null);
     try {
@@ -117,6 +141,18 @@ export function IncomeForm({
       setSaving(false);
     }
   };
+
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if ((e.metaKey || e.ctrlKey) && e.key === "Enter") {
+        e.preventDefault();
+        form.handleSubmit(handleSave)();
+      }
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [form, needsDuplicateConfirm, duplicateAcknowledged]);
 
   return (
     <form
@@ -143,9 +179,39 @@ export function IncomeForm({
         <Input
           {...form.register("orderNumberOverride")}
           placeholder={previewOrder}
-          disabled={Boolean(initial)}
         />
       </Field>
+
+      {hasDuplicate && primaryDuplicate ? (
+        <div
+          role="status"
+          className="rounded-lg border border-outline-variant bg-error-container/50 px-3 py-2 text-[12px] text-on-surface leading-relaxed"
+        >
+          <p>
+            A transaction with order number{" "}
+            <span className="font-mono font-semibold">#{previewOrder}</span>{" "}
+            already exists
+            {duplicateIncomes.length > 1
+              ? ` (${duplicateIncomes.length} matches)`
+              : ""}
+            :{" "}
+            <Link
+              href={transactionHref(primaryDuplicate.id)}
+              className="text-primary font-medium underline underline-offset-2"
+              target="_blank"
+              rel="noreferrer"
+            >
+              #{primaryDuplicate.orderNumber} · {primaryDuplicate.clientName}
+            </Link>
+            . You can still save with this number if you want.
+          </p>
+          {needsDuplicateConfirm && !duplicateAcknowledged ? (
+            <p className="mt-1 text-on-surface-variant">
+              Click Save again to confirm and keep the duplicate order number.
+            </p>
+          ) : null}
+        </div>
+      ) : null}
 
       <div className="grid grid-cols-2 gap-3">
         <Field label="Currency">
@@ -253,7 +319,9 @@ export function IncomeForm({
           Cancel
         </Button>
         <Button type="submit" disabled={saving}>
-          {submitLabel}
+          {needsDuplicateConfirm && duplicateAcknowledged
+            ? "Save anyway"
+            : submitLabel}
         </Button>
       </div>
     </form>
