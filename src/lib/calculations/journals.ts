@@ -7,7 +7,7 @@ import type {
 } from "@/types";
 import { EXPENSE_CATEGORY_LABELS } from "@/types";
 import { getMonthIndex, getQuarter, getYear, inYearQuarter } from "@/lib/utils/dates";
-import { add, money } from "@/lib/utils/money";
+import { add, d, div, money, mul } from "@/lib/utils/money";
 import { incomePhpGross } from "@/lib/calculations/taxes";
 
 export type JournalFlag = "missing_php_valuation" | "unmapped_conversion" | "unmapped_category";
@@ -88,6 +88,35 @@ function feeTotal(
 }
 
 /**
+ * Convert a fee amount into PHP for CDJ/GL.
+ * Uses the income's stored valuation rate when present; otherwise scales by
+ * phpTaxValuation / gross. Returns the original amount for PHP income, or
+ * when valuation is missing (caller should flag that case).
+ */
+export function feeAmountInPhp(
+  feeAmount: string,
+  income: IncomeTransaction,
+  missingPhpValuation: boolean,
+): string {
+  if (feeAmount === "0.00") return "0.00";
+  if (income.currency === "PHP") return money(feeAmount);
+  if (missingPhpValuation) return money(feeAmount);
+
+  if (income.phpValuationRate && d(income.phpValuationRate).gt(0)) {
+    return money(mul(feeAmount, income.phpValuationRate));
+  }
+  if (
+    income.phpTaxValuation &&
+    income.grossAmount &&
+    d(income.grossAmount).gt(0)
+  ) {
+    const impliedRate = div(income.phpTaxValuation, income.grossAmount);
+    return money(mul(feeAmount, impliedRate));
+  }
+  return money(feeAmount);
+}
+
+/**
  * Generate CRJ/CDJ/GL from source records.
  * Does not invent balanced postings for unmapped items — flags them instead.
  */
@@ -159,16 +188,25 @@ export function generateJournals(params: {
       });
     }
 
-    // Provider fees — CDJ memo columns (original currency amounts shown; PHP mapping flagged if needed)
-    const paypal = feeTotal(params.fees, income.id, "paypal");
-    const vgen = feeTotal(params.fees, income.id, "vgen");
-    if (paypal !== "0.00" || vgen !== "0.00") {
+    // Provider fees — CDJ columns in PHP when valuation exists; cash = fee total
+    const paypalRaw = feeTotal(params.fees, income.id, "paypal");
+    const vgenRaw = feeTotal(params.fees, income.id, "vgen");
+    if (paypalRaw !== "0.00" || vgenRaw !== "0.00") {
+      const paypal =
+        paypalRaw !== "0.00"
+          ? feeAmountInPhp(paypalRaw, income, missing)
+          : "0.00";
+      const vgen =
+        vgenRaw !== "0.00" ? feeAmountInPhp(vgenRaw, income, missing) : "0.00";
+      const feeCash = add(paypal, vgen);
+      const feeFlags: JournalFlag[] = missing ? ["missing_php_valuation"] : [];
+
       cdj.push({
         id: `cdj-fee-${income.id}`,
         date: income.paymentDate,
         particulars: `Platform fees — ${income.clientName} (#${income.orderNumber})`,
         orNumber: income.orderNumber,
-        cash: null,
+        cash: feeCash !== "0.00" ? feeCash : null,
         otherAccount: null,
         otherAmount: null,
         paypalFee: paypal !== "0.00" ? paypal : null,
@@ -177,12 +215,13 @@ export function generateJournals(params: {
         withdrawals: null,
         toolsBrush: null,
         software: null,
-        flags: missing ? ["missing_php_valuation"] : [],
+        flags: feeFlags,
         sourceId: income.id,
         sourceType: "income_fees",
       });
 
-      if (!missing && income.currency === "PHP") {
+      // Post GL only when amounts are in PHP (native or converted via valuation)
+      if (!missing) {
         if (paypal !== "0.00") {
           gl.push({
             id: `gl-pp-${income.id}`,
@@ -205,6 +244,19 @@ export function generateJournals(params: {
             account: "Partner Fee",
             debit: vgen,
             credit: "0.00",
+            sourceId: income.id,
+            flags: [],
+          });
+        }
+        if (feeCash !== "0.00") {
+          gl.push({
+            id: `gl-fee-cash-${income.id}`,
+            date: income.paymentDate,
+            particulars: `Platform fees #${income.orderNumber}`,
+            journalRef: `CDJ-${income.orderNumber}`,
+            account: "Cash",
+            debit: "0.00",
+            credit: feeCash,
             sourceId: income.id,
             flags: [],
           });
