@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { generateJournals } from "@/lib/calculations/journals";
+import { feeAmountInPhp, generateJournals } from "@/lib/calculations/journals";
 import type { ExpenseTransaction, FeeRecord, IncomeTransaction } from "@/types";
 
 describe("journal generation", () => {
@@ -29,6 +29,19 @@ describe("journal generation", () => {
       transactionType: "income",
       feeType: "paypal",
       amount: "10.00",
+      currency: "PHP",
+      calculationMethod: "manual",
+      estimated: false,
+      overridden: true,
+      createdAt: "",
+      updatedAt: "",
+    },
+    {
+      id: "f2",
+      transactionId: "inc1",
+      transactionType: "income",
+      feeType: "vgen",
+      amount: "5.00",
       currency: "PHP",
       calculationMethod: "manual",
       estimated: false,
@@ -66,7 +79,7 @@ describe("journal generation", () => {
     expect(j.crj[0]?.cash).toBe("49657.00");
   });
 
-  it("categorizes CDJ tools and fee columns", () => {
+  it("categorizes CDJ tools and sets cash equal to fee columns", () => {
     const j = generateJournals({
       incomes: [income],
       expenses: [expense],
@@ -79,6 +92,86 @@ describe("journal generation", () => {
     expect(tools?.toolsBrush).toBe("1500.00");
     const feeRow = j.cdj.find((e) => e.sourceType === "income_fees");
     expect(feeRow?.paypalFee).toBe("10.00");
+    expect(feeRow?.vgenPartnerFee).toBe("5.00");
+    expect(feeRow?.cash).toBe("15.00");
+  });
+
+  it("converts foreign PayPal/VGen fees to PHP using valuation rate", () => {
+    const foreign: IncomeTransaction = {
+      ...income,
+      id: "inc-usd",
+      currency: "USD",
+      grossAmount: "100.00",
+      netReceived: "90.50",
+      phpTaxValuation: "5600.00",
+      phpValuationRate: "56.000000",
+      phpValuationSource: "Bulk update · user rate 56.000000",
+      orderNumber: "000099",
+    };
+    const usdFees: FeeRecord[] = [
+      {
+        id: "f-pp",
+        transactionId: "inc-usd",
+        transactionType: "income",
+        feeType: "paypal",
+        amount: "4.70",
+        currency: "USD",
+        calculationMethod: "auto",
+        estimated: true,
+        overridden: false,
+        createdAt: "",
+        updatedAt: "",
+      },
+      {
+        id: "f-vg",
+        transactionId: "inc-usd",
+        transactionType: "income",
+        feeType: "vgen",
+        amount: "5.00",
+        currency: "USD",
+        calculationMethod: "auto",
+        estimated: true,
+        overridden: false,
+        createdAt: "",
+        updatedAt: "",
+      },
+    ];
+    const j = generateJournals({
+      incomes: [foreign],
+      expenses: [],
+      conversions: [],
+      fees: usdFees,
+      year: 2024,
+      quarter: 3,
+    });
+    const feeRow = j.cdj.find((e) => e.sourceType === "income_fees");
+    expect(feeRow?.paypalFee).toBe("263.20"); // 4.70 × 56
+    expect(feeRow?.vgenPartnerFee).toBe("280.00"); // 5.00 × 56
+    expect(feeRow?.cash).toBe("543.20");
+    expect(feeRow?.flags).toEqual([]);
+
+    const glFees = j.gl.filter((e) => e.sourceId === "inc-usd");
+    expect(glFees.some((e) => e.account === "PayPal Fee" && e.debit === "263.20")).toBe(
+      true,
+    );
+    expect(glFees.some((e) => e.account === "Partner Fee" && e.debit === "280.00")).toBe(
+      true,
+    );
+    expect(glFees.some((e) => e.account === "Cash" && e.credit === "543.20")).toBe(true);
+  });
+
+  it("scales fees from phpTaxValuation when rate is absent", () => {
+    const foreign: IncomeTransaction = {
+      ...income,
+      id: "inc-eur",
+      currency: "EUR",
+      grossAmount: "200.00",
+      netReceived: "180.00",
+      phpTaxValuation: "12000.00",
+      phpValuationRate: null,
+      orderNumber: "000100",
+    };
+    expect(feeAmountInPhp("10.00", foreign, false)).toBe("600.00");
   });
 
   it("links GL entries to source transactions with debit/credit pairs", () => {
@@ -119,6 +212,48 @@ describe("journal generation", () => {
     });
     expect(j.crj[0]?.flags).toContain("missing_php_valuation");
     expect(j.crj[0]?.cash).toBeNull();
+  });
+
+  it("keeps original fee amounts and skips GL when PHP valuation is missing", () => {
+    const foreign: IncomeTransaction = {
+      ...income,
+      id: "inc3",
+      currency: "USD",
+      grossAmount: "100.00",
+      netReceived: "90.00",
+      phpTaxValuation: null,
+      phpValuationRate: null,
+      orderNumber: "000101",
+      needsReview: true,
+    };
+    const usdFees: FeeRecord[] = [
+      {
+        id: "f3",
+        transactionId: "inc3",
+        transactionType: "income",
+        feeType: "paypal",
+        amount: "4.70",
+        currency: "USD",
+        calculationMethod: "auto",
+        estimated: true,
+        overridden: false,
+        createdAt: "",
+        updatedAt: "",
+      },
+    ];
+    const j = generateJournals({
+      incomes: [foreign],
+      expenses: [],
+      conversions: [],
+      fees: usdFees,
+      year: 2024,
+      quarter: 3,
+    });
+    const feeRow = j.cdj.find((e) => e.sourceType === "income_fees");
+    expect(feeRow?.paypalFee).toBe("4.70");
+    expect(feeRow?.cash).toBe("4.70");
+    expect(feeRow?.flags).toContain("missing_php_valuation");
+    expect(j.gl.filter((e) => e.sourceId === "inc3")).toHaveLength(0);
   });
 
   it("flags unmapped conversions", () => {
