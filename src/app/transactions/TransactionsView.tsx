@@ -1,7 +1,7 @@
 "use client";
 
 import { useEffect, useMemo, useState } from "react";
-import { useSearchParams } from "next/navigation";
+import { usePathname, useRouter, useSearchParams } from "next/navigation";
 import { Copy, Pencil, Plus, Trash2 } from "lucide-react";
 import { useDb } from "@/components/providers/DbProvider";
 import { Badge, Button, Card, Input, Select } from "@/components/ui/primitives";
@@ -27,6 +27,10 @@ import {
   EXPENSE_CATEGORY_LABELS,
   PAYMENT_METHOD_LABELS,
   type CurrencyCode,
+  type CurrencyConversion,
+  type ExpenseTransaction,
+  type FeeRecord,
+  type IncomeTransaction,
   type TransactionType,
 } from "@/types";
 
@@ -52,8 +56,70 @@ type UnifiedRow = {
   phpValuationSource?: string | null;
 };
 
+function incomeToRow(
+  i: IncomeTransaction,
+  fees: FeeRecord[],
+): UnifiedRow {
+  const rowFees = fees.filter((f) => f.transactionId === i.id);
+  const feeSum = rowFees.reduce((s, f) => add(s, f.amount), "0.00");
+  return {
+    id: i.id,
+    type: "income",
+    date: i.paymentDate,
+    reference: i.orderNumber,
+    name: i.clientName,
+    description: i.description,
+    amountLabel: formatMoney(i.grossAmount, i.currency),
+    feesLabel: formatMoney(feeSum, i.currency),
+    netLabel: formatMoney(i.netReceived, i.currency),
+    currency: i.currency,
+    paymentMethod: i.paymentMethod,
+    needsReview: i.needsReview,
+    reviewReasons: i.reviewReasons,
+    phpTaxValuation: i.phpTaxValuation,
+    phpValuationRate: i.phpValuationRate,
+    phpValuationSource: i.phpValuationSource,
+  };
+}
+
+function expenseToRow(e: ExpenseTransaction): UnifiedRow {
+  return {
+    id: e.id,
+    type: "expense",
+    date: e.paymentDate,
+    reference: e.referenceNumber ?? "—",
+    name: e.payee,
+    description: e.description,
+    amountLabel: formatMoney(e.amount, e.currency),
+    feesLabel: "—",
+    netLabel: formatMoney(e.amount, e.currency),
+    currency: e.currency,
+    paymentMethod: e.paymentMethod,
+    category: e.category,
+    needsReview: false,
+  };
+}
+
+function conversionToRow(c: CurrencyConversion): UnifiedRow {
+  return {
+    id: c.id,
+    type: "conversion",
+    date: c.conversionDate,
+    reference: c.referenceNumber ?? "—",
+    name: `${c.sourceCurrency} → ${c.destinationCurrency}`,
+    description: `Rate ${c.exchangeRate}`,
+    amountLabel: `${formatMoney(c.sourceAmount, c.sourceCurrency)} → ${formatMoney(c.destinationAmount, c.destinationCurrency)}`,
+    feesLabel: formatMoney(c.conversionFee, c.conversionFeeCurrency),
+    netLabel: formatMoney(c.destinationAmount, c.destinationCurrency),
+    currency: c.sourceCurrency,
+    needsReview: c.needsReview,
+  };
+}
+
 export default function TransactionsPage() {
   const searchParams = useSearchParams();
+  const router = useRouter();
+  const pathname = usePathname();
   const { ready, settings, incomes, expenses, conversions, fees } = useDb();
   const [view, setView] = useState<ViewMode>("list");
   const [panel, setPanel] = useState<PanelMode | null>(null);
@@ -70,6 +136,27 @@ export default function TransactionsPage() {
   const year = settings?.selectedYear ?? new Date().getFullYear();
   const quarter = settings?.selectedQuarter ?? "all";
 
+  const replaceQuery = (mutate: (params: URLSearchParams) => void) => {
+    const params = new URLSearchParams(searchParams.toString());
+    mutate(params);
+    const qs = params.toString();
+    router.replace(qs ? `${pathname}?${qs}` : pathname);
+  };
+
+  const selectRow = (row: UnifiedRow) => {
+    setSelected(row);
+    replaceQuery((params) => {
+      params.set("id", row.id);
+    });
+  };
+
+  const closeSelected = () => {
+    setSelected(null);
+    replaceQuery((params) => {
+      params.delete("id");
+    });
+  };
+
   useEffect(() => {
     const neu = searchParams.get("new");
     if (neu === "income" || neu === "expense" || neu === "conversion") {
@@ -79,67 +166,44 @@ export default function TransactionsPage() {
     if (searchParams.get("view") === "quick") setView("quick");
   }, [searchParams]);
 
+  useEffect(() => {
+    if (!ready) return;
+    const id = searchParams.get("id");
+    if (!id) return;
+
+    setView("list");
+    const income = incomes.find((i) => i.id === id);
+    if (income) {
+      setSelected(incomeToRow(income, fees));
+      return;
+    }
+    const expense = expenses.find((e) => e.id === id);
+    if (expense) {
+      setSelected(expenseToRow(expense));
+      return;
+    }
+    const conversion = conversions.find((c) => c.id === id);
+    if (conversion) {
+      setSelected(conversionToRow(conversion));
+    }
+  }, [ready, searchParams, incomes, expenses, conversions, fees]);
+
   const rows = useMemo(() => {
     const list: UnifiedRow[] = [];
 
     for (const i of incomes) {
       if (!inYearQuarter(i.paymentDate, year, quarter)) continue;
-      const rowFees = fees.filter((f) => f.transactionId === i.id);
-      const feeSum = rowFees.reduce((s, f) => add(s, f.amount), "0.00");
-      list.push({
-        id: i.id,
-        type: "income",
-        date: i.paymentDate,
-        reference: i.orderNumber,
-        name: i.clientName,
-        description: i.description,
-        amountLabel: formatMoney(i.grossAmount, i.currency),
-        feesLabel: formatMoney(feeSum, i.currency),
-        netLabel: formatMoney(i.netReceived, i.currency),
-        currency: i.currency,
-        paymentMethod: i.paymentMethod,
-        needsReview: i.needsReview,
-        reviewReasons: i.reviewReasons,
-        phpTaxValuation: i.phpTaxValuation,
-        phpValuationRate: i.phpValuationRate,
-        phpValuationSource: i.phpValuationSource,
-      });
+      list.push(incomeToRow(i, fees));
     }
 
     for (const e of expenses) {
       if (!inYearQuarter(e.paymentDate, year, quarter)) continue;
-      list.push({
-        id: e.id,
-        type: "expense",
-        date: e.paymentDate,
-        reference: e.referenceNumber ?? "—",
-        name: e.payee,
-        description: e.description,
-        amountLabel: formatMoney(e.amount, e.currency),
-        feesLabel: "—",
-        netLabel: formatMoney(e.amount, e.currency),
-        currency: e.currency,
-        paymentMethod: e.paymentMethod,
-        category: e.category,
-        needsReview: false,
-      });
+      list.push(expenseToRow(e));
     }
 
     for (const c of conversions) {
       if (!inYearQuarter(c.conversionDate, year, quarter)) continue;
-      list.push({
-        id: c.id,
-        type: "conversion",
-        date: c.conversionDate,
-        reference: c.referenceNumber ?? "—",
-        name: `${c.sourceCurrency} → ${c.destinationCurrency}`,
-        description: `Rate ${c.exchangeRate}`,
-        amountLabel: `${formatMoney(c.sourceAmount, c.sourceCurrency)} → ${formatMoney(c.destinationAmount, c.destinationCurrency)}`,
-        feesLabel: formatMoney(c.conversionFee, c.conversionFeeCurrency),
-        netLabel: formatMoney(c.destinationAmount, c.destinationCurrency),
-        currency: c.sourceCurrency,
-        needsReview: c.needsReview,
-      });
+      list.push(conversionToRow(c));
     }
 
     return list.sort((a, b) => b.date.localeCompare(a.date));
@@ -215,13 +279,13 @@ export default function TransactionsPage() {
   };
 
   const handleDelete = async (row: UnifiedRow) => {
-    if (!confirm("Delete this transaction? Income order numbers are not reused.")) {
+    if (!confirm("Delete this transaction?")) {
       return;
     }
     if (row.type === "income") await deleteIncome(row.id);
     else if (row.type === "expense") await deleteExpense(row.id);
     else await deleteConversion(row.id);
-    setSelected(null);
+    closeSelected();
     setCheckedIds((prev) => {
       const next = new Set(prev);
       next.delete(row.id);
@@ -457,8 +521,12 @@ export default function TransactionsPage() {
                       return (
                         <tr
                           key={`${row.type}-${row.id}`}
-                          className="border-t border-outline-variant/20 hover:bg-surface-container-low/50 cursor-pointer"
-                          onClick={() => setSelected(row)}
+                          className={`border-t border-outline-variant/20 hover:bg-surface-container-low/50 cursor-pointer ${
+                            selected?.id === row.id
+                              ? "bg-surface-container-low"
+                              : ""
+                          }`}
+                          onClick={() => selectRow(row)}
                         >
                           <td
                             className="px-3 py-2.5"
@@ -558,7 +626,7 @@ export default function TransactionsPage() {
         <>
           <div
             className="fixed inset-0 top-14 left-0 lg:left-60 bg-inverse-surface/25 z-30"
-            onClick={() => setSelected(null)}
+            onClick={closeSelected}
           />
           <aside className="fixed top-14 right-0 bottom-0 w-full max-w-[420px] bg-surface-container-lowest shadow-2xl z-40 p-6 overflow-y-auto">
             <div className="flex items-start justify-between mb-4">
@@ -573,7 +641,7 @@ export default function TransactionsPage() {
               <button
                 type="button"
                 className="text-outline"
-                onClick={() => setSelected(null)}
+                onClick={closeSelected}
               >
                 Close
               </button>

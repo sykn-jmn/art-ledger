@@ -67,6 +67,38 @@ describe("persistence", () => {
     expect(next.orderNumber).toBe("000002");
   });
 
+  it("allows duplicate order numbers when explicitly overridden", async () => {
+    const first = await createIncome({
+      paymentDate: "2024-05-01",
+      clientName: "Studio",
+      description: "Portrait",
+      currency: "PHP",
+      grossAmount: "1000.00",
+      paymentMethod: "gcash",
+      orderNumberOverride: "42",
+    });
+    expect(first.orderNumber).toBe("000042");
+
+    const second = await createIncome({
+      paymentDate: "2024-05-02",
+      clientName: "Other",
+      description: "Sketch",
+      currency: "PHP",
+      grossAmount: "500.00",
+      paymentMethod: "gcash",
+      orderNumberOverride: "42",
+    });
+    expect(second.orderNumber).toBe("000042");
+    expect(second.id).not.toBe(first.id);
+
+    const db = getDb();
+    const sameNumber = await db.incomes
+      .where("orderNumber")
+      .equals("000042")
+      .toArray();
+    expect(sameNumber).toHaveLength(2);
+  });
+
   it("exports and imports backup atomically", async () => {
     await createIncome({
       paymentDate: "2024-06-01",

@@ -4,6 +4,7 @@ import {
   formatOrderNumber,
   parseOrderNumber,
 } from "@/lib/utils/order-number";
+import { transactionHref } from "@/lib/utils/transaction-links";
 
 describe("order numbering", () => {
   it("formats six-digit numbers", () => {
@@ -26,5 +27,11 @@ describe("order numbering", () => {
     const existing = new Set(["000001", "000003"]);
     const allocated = allocateOrderNumbers(1, 3, existing);
     expect(allocated).toEqual(["000002", "000004", "000005"]);
+  });
+});
+
+describe("transaction deep links", () => {
+  it("builds a transactions page href for an id", () => {
+    expect(transactionHref("abc-123")).toBe("/transactions/?id=abc-123");
   });
 });
