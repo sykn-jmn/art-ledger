@@ -12,6 +12,7 @@ export type ExpenseCategory =
   | "tools_brushes"
   | "software"
   | "other_business"
+  | "paypal_fee"
   | "monthly_revenue_share"
   | "owners_drawings"
   | "other_disbursements"
@@ -158,6 +159,7 @@ export const EXPENSE_CATEGORY_LABELS: Record<ExpenseCategory, string> = {
   tools_brushes: "Tools & Brushes",
   software: "Software",
   other_business: "Other Business Expenses",
+  paypal_fee: "PayPal Fee",
   monthly_revenue_share: "Monthly Revenue Share",
   owners_drawings: "Owner's Drawings / Withdrawals",
   other_disbursements: "Other Disbursements",

@@ -24,6 +24,7 @@ export const expenseCategorySchema = z.enum([
   "tools_brushes",
   "software",
   "other_business",
+  "paypal_fee",
   "monthly_revenue_share",
   "owners_drawings",
   "other_disbursements",

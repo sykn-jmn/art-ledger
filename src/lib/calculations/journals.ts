@@ -253,6 +253,10 @@ export function generateJournals(params: {
         entry.software = expense.amount;
         glAccount = "Software";
         break;
+      case "paypal_fee":
+        entry.paypalFee = expense.amount;
+        glAccount = "PayPal Fee";
+        break;
       case "monthly_revenue_share":
         entry.monthlyRevenueShare = expense.amount;
         glAccount = "Monthly Revenue Share";

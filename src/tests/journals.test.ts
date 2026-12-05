@@ -81,6 +81,36 @@ describe("journal generation", () => {
     expect(feeRow?.paypalFee).toBe("10.00");
   });
 
+  it("maps PayPal Fee expense category to CDJ and GL PayPal Fee", () => {
+    const paypalExpense: ExpenseTransaction = {
+      ...expense,
+      id: "exp-paypal",
+      payee: "PayPal",
+      description: "Transaction fee",
+      category: "paypal_fee",
+      amount: "25.50",
+      referenceNumber: "PP-1",
+    };
+    const j = generateJournals({
+      incomes: [],
+      expenses: [paypalExpense],
+      conversions: [],
+      fees: [],
+      year: 2024,
+      quarter: 3,
+    });
+    const cdj = j.cdj.find((e) => e.sourceId === "exp-paypal");
+    expect(cdj?.paypalFee).toBe("25.50");
+    expect(
+      j.gl.some(
+        (e) =>
+          e.sourceId === "exp-paypal" &&
+          e.account === "PayPal Fee" &&
+          e.debit === "25.50",
+      ),
+    ).toBe(true);
+  });
+
   it("links GL entries to source transactions with debit/credit pairs", () => {
     const j = generateJournals({
       incomes: [income],
